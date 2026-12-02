@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <title>Tarik Tambang Duel 1vs1</title>
+  <style>
+    * { box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
+    body {
+      margin: 0; background: #1e293b; color: #f8fafc;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      height: 100vh; user-select: none;
+    }
+    #lobby {
+      background: #0f172a; padding: 30px; border-radius: 12px;
+      width: 400px; text-align: center; box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+    }
+    input, button {
+      width: 100%; padding: 12px; margin: 8px 0; border-radius: 8px;
+      border: none; font-size: 16px;
+    }
+    input { background: #334155; color: white; text-align: center; }
+    button { background: #2563eb; color: white; font-weight: bold; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+    button.red { background: #dc2626; }
+    button.red:hover { background: #b91c1c; }
+    button.green { background: #16a34a; }
+    button.green:hover { background: #15803d; }
+    #gameArea { display: none; text-align: center; }
+    canvas {
+      border: 4px solid #0f172a; border-radius: 8px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.6); cursor: pointer;
+    }
+    canvas:active { transform: scale(0.995); }
+    .info-bar {
+      display: flex; justify-content: space-between; width: 900px;
+      margin-bottom: 10px; font-size: 18px; font-weight: bold;
+    }
+    #errorText { color: #f87171; font-size: 14px; min-height: 20px; }
+  </style>
+</head>
+<body>
+
+  <div id="lobby">
+    <h2>🪢 Tarik Tambang 1vs1</h2>
+    <input type="text" id="nickname" placeholder="Nickname (Maks 20 karakter)" maxlength="20" />
+    <button onclick="createRoom()">Buat Room (Tim Biru)</button>
+    <hr style="border-color: #334155; margin: 16px 0;" />
+    <input type="text" id="roomCodeInput" placeholder="Kode Room 4 Digit" maxlength="4" />
+    <button class="red" onclick="joinRoom()">Join Room (Tim Merah)</button>
+    <div id="errorText"></div>
+  </div>
+
+  <div id="gameArea">
+    <div class="info-bar">
+      <div id="roomInfo">Room: ----</div>
+      <div id="roundInfo">Ronde 1 (BO3)</div>
+      <div id="timerInfo">Waktu: 01:00</div>
+    </div>
+    <canvas id="gameCanvas" width="900" height="540"></canvas>
+    <div style="margin-top: 10px;">
+      <button id="readyBtn" class="green" style="width: 250px;" onclick="sendReady()">READY!</button>
+      <button id="backBtn" style="width: 250px; display:none;" onclick="location.reload()">Kembali ke Lobby</button>
+    </div>
+    <p style="color:#94a3b8; font-size: 14px;">Kontrol Laptop: <b>Klik Kiri Mouse</b> di mana saja pada layar game atau tekan tombol <b>SPASI</b> secepat mungkin!</p>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    let myTeam = null;
+    let roomCode = null;
+    let gameState = null;
+    let bannerText = "";
+
+    const pullAnim = { blue: 0, red: 0 };
+    let spacePressed = false;
+
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    function createRoom() {
+      const nick = document.getElementById('nickname').value.trim();
+      if (!nick) return showError("Masukkan nickname dulu!");
+      socket.emit('createRoom', nick);
+    }
+
+    function joinRoom() {
+      const nick = document.getElementById('nickname').value.trim();
+      const code = document.getElementById('roomCodeInput').value.trim();
+      if (!nick || code.length !== 4) return showError("Isi nickname & 4 digit kode room!");
+      socket.emit('joinRoom', { code, nickname: nick });
+    }
+
+    function sendReady() {
+      socket.emit('playerReady', { code: roomCode, team: myTeam });
+      document.getElementById('readyBtn').disabled = true;
+      document.getElementById('readyBtn').innerText = "Menunggu Lawan...";
+    }
+
+    function showError(msg) {
+      document.getElementById('errorText').innerText = msg;
+    }
+
+    socket.on('errorMsg', showError);
+
+    socket.on('roomJoined', ({ code, team, room }) => {
+      roomCode = code;
+      myTeam = team;
+      gameState = room;
+      document.getElementById('lobby').style.display = 'none';
+      document.getElementById('gameArea').style.display = 'block';
+      document.getElementById('roomInfo').innerText = `Room: ${code} (Kamu: ${team === 'blue' ? 'Tim Biru' : 'Tim Merah'})`;
+    });
+
+    socket.on('updateState', (room) => {
+      gameState = room;
+      if (room.status === 'playing') {
+        bannerText = "";
+        document.getElementById('readyBtn').style.display = 'none';
+      }
+      document.getElementById('roundInfo').innerText = `Ronde ${room.round} | Skor Ronde: Biru ${room.players.blue?.wins || 0} - ${room.players.red?.wins || 0} Merah`;
+    });
+
+    socket.on('pullUpdate', ({ ropePos, team, blueClicks, redClicks }) => {
+      if (!gameState) return;
+      gameState.ropePos = ropePos;
+      if (gameState.players.blue) gameState.players.blue.clicks = blueClicks;
+      if (gameState.players.red) gameState.players.red.clicks = redClicks;
+      pullAnim[team] = Date.now() + 120;
+    });
+
+    socket.on('timerTick', (sec) => {
+      const m = String(Math.floor(sec / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      document.getElementById('timerInfo').innerText = `Waktu: ${m}:${s}`;
+    });
+
+    socket.on('roundBreak', ({ room }) => {
+      gameState = room;
+      bannerText = "lanjut ke babak selanjutnya)";
+    });
+
+    socket.on('matchEnded', ({ winner, room }) => {
+      gameState = room;
+      bannerText = (winner === myTeam) ? "Winner, Ayo main lagi" : "Lose, coba lagi";
+      document.getElementById('backBtn').style.display = 'inline-block';
+    });
+
+    socket.on('opponentLeft', () => {
+      alert("Lawan keluar dari pertandingan!");
+      location.reload();
+    });
+
+    // Kontrol Klik Mouse pada Kanvas
+    canvas.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      if (!gameState || gameState.status !== 'playing') return;
+      socket.emit('pull', { code: roomCode, team: myTeam });
+    });
+
+    // Kontrol Keyboard Spasi (Anti tahan tombol / wajib ketuk berulang)
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space' && !spacePressed) {
+        e.preventDefault();
+        spacePressed = true;
+        if (gameState && gameState.status === 'playing') {
+          socket.emit('pull', { code: roomCode, team: myTeam });
+        }
+      }
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'Space') spacePressed = false;
+    });
+
+    function gameLoop() {
+      draw();
+      requestAnimationFrame(gameLoop);
+    }
+    requestAnimationFrame(gameLoop);
+
+    function draw() {
+      if (!gameState) return;
+
+      // 3 Tema Warna Latar Belakang Ronde
+      let skyColor = '#86efac'; // Ronde 1: Siang/Hijau
+      if (gameState.round === 2) skyColor = '#fdba74'; // Ronde 2: Sore/Oranye
+      if (gameState.round >= 3) skyColor = '#1e3a8a'; // Ronde 3: Malam/Biru Gelap
+
+      ctx.fillStyle = skyColor;
+      ctx.fillRect(0, 0, 900, 410);
+
+      // Tanah Lapangan
+      ctx.fillStyle = '#3f6212';
+      ctx.fillRect(0, 410, 900, 130);
+
+      // Kubangan Lumpur di Tengah (Garis Pembatas Menang)
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(330, 405, 240, 25);
+      ctx.fillStyle = '#451a03';
+      ctx.fillRect(340, 412, 220, 18);
+
+      // Garis Finish Kiri (-100 = 330px) & Kanan (+100 = 570px)
+      ctx.fillStyle = '#2563eb';
+      ctx.fillRect(326, 360, 6, 60);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(568, 360, 6, 60);
+
+      // Garis Tengah Netral (450px)
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.moveTo(450, 320);
+      ctx.lineTo(450, 430);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Header Nama & Jumlah Tarikan
+      const textColor = (gameState.round >= 3) ? '#ffffff' : '#0f172a';
+      ctx.fillStyle = textColor;
+      ctx.font = 'bold 22px Segoe UI';
+      ctx.textAlign = 'left';
+      const bName = gameState.players.blue ? `${gameState.players.blue.name} (${gameState.players.blue.clicks} tarikan)` : 'Menunggu Tim Biru...';
+      ctx.fillText(bName, 30, 45);
+
+      ctx.textAlign = 'right';
+      const rName = gameState.players.red ? `${gameState.players.red.name} (${gameState.players.red.clicks} tarikan)` : 'Menunggu Tim Merah...';
+      ctx.fillText(rName, 870, 45);
+
+      // Status Ready jika masih di lobby
+      if (gameState.status === 'waiting') {
+        ctx.textAlign = 'center';
+        ctx.font = 'bold 20px Segoe UI';
+        if (gameState.players.blue) {
+          ctx.fillStyle = gameState.players.blue.ready ? '#16a34a' : '#dc2626';
+          ctx.fillText(gameState.players.blue.ready ? 'SIAP!' : 'BELUM READY', 200, 90);
+        }
+        if (gameState.players.red) {
+          ctx.fillStyle = gameState.players.red.ready ? '#16a34a' : '#dc2626';
+          ctx.fillText(gameState.players.red.ready ? 'SIAP!' : 'BELUM READY', 700, 90);
+        }
+      }
+
+      // Hitung Pergeseran Tali (-100 sampai +100 -> -120px sampai +120px)
+      const offsetX = (gameState.ropePos / 100) * 120;
+      const flagX = 450 + offsetX;
+      const blueX = 240 + offsetX;
+      const redX = 660 + offsetX;
+      const ropeY = 368;
+
+      // Gambar Tali Tambang Panjang
+      ctx.strokeStyle = '#d97706';
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.moveTo(blueX - 30, ropeY);
+      ctx.lineTo(redX + 30, ropeY);
+      ctx.stroke();
+
+      // Tekstur Lilitan Tali
+      ctx.strokeStyle = '#92400e';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([8, 8]);
+      ctx.beginPath();
+      ctx.moveTo(blueX - 30, ropeY);
+      ctx.lineTo(redX + 30, ropeY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Bendera Penanda di Tengah Tali
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.moveTo(flagX, ropeY);
+      ctx.lineTo(flagX - 12, ropeY + 32);
+      ctx.lineTo(flagX + 12, ropeY + 32);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Gambar Pemain Tim Biru (Kiri) & Tim Merah (Kanan)
+      const bluePulling = Date.now() < pullAnim.blue;
+      const redPulling = Date.now() < pullAnim.red;
+      if (gameState.players.blue) {
+        drawPuller(blueX, 410, 1, '#2563eb', '#1d4ed8', bluePulling);
+      }
+      if (gameState.players.red) {
+        drawPuller(redX, 410, -1, '#dc2626', '#991b1b', redPulling);
+      }
+
+      // Teks Instruksi Besar di Tengah Atas saat Playing
+      if (gameState.status === 'playing') {
+        ctx.fillStyle = textColor;
+        ctx.font = 'bold 24px Segoe UI';
+        ctx.textAlign = 'center';
+        ctx.fillText('KLIK TERUS / SPASI SECEPATNYA!', 450, 120);
+      }
+
+      // Banner Jeda / Hasil Akhir
+      if (bannerText) {
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.fillRect(150, 190, 600, 120);
+        ctx.fillStyle = '#facc15';
+        ctx.font = 'bold 32px Segoe UI';
+        ctx.textAlign = 'center';
+        ctx.fillText(bannerText, 450, 260);
+      }
+    }
+
+    function drawPuller(x, baseY, facing, shirtColor, darkColor, isPulling) {
+      ctx.save();
+      ctx.translate(x, baseY);
+      ctx.scale(facing, 1);
+
+      // Badan condong ke belakang saat menarik tali
+      const leanAngle = isPulling ? -0.35 : -0.18;
+
+      // Kaki menahan beban (kaki depan maju menahan tanah)
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.moveTo(-5, -35); ctx.lineTo(-22, -6); ctx.lineTo(-10, -6); ctx.lineTo(4, -35);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(2, -35); ctx.lineTo(24, -6); ctx.lineTo(35, -6); ctx.lineTo(10, -35);
+      ctx.fill();
+
+      // Sepatu
+      ctx.fillStyle = '#451a03';
+      ctx.fillRect(-24, -7, 16, 7);
+      ctx.fillRect(22, -7, 16, 7);
+
+      // Badan & Kepala berputar condong ke belakang
+      ctx.save();
+      ctx.translate(0, -35);
+      ctx.rotate(leanAngle);
+
+      // Baju
+      ctx.fillStyle = shirtColor;
+      ctx.beginPath();
+      ctx.roundRect(-16, -38, 32, 40, 8);
+      ctx.fill();
+
+      // Sabuk
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-16, -8, 32, 5);
+
+      // Kepala
+      ctx.fillStyle = '#fed7aa';
+      ctx.beginPath();
+      ctx.arc(0, -52, 15, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Ikat Kepala (Headband semangat)
+      ctx.fillStyle = darkColor;
+      ctx.fillRect(-15, -60, 30, 6);
+
+      // Mata fokus ke tali
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(7, -52, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Mulut mengejan saat menarik
+      if (isPulling) {
+        ctx.fillStyle = '#991b1b';
+        ctx.beginPath();
+        ctx.arc(6, -44, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Lengan & Tangan memegang tali
+      ctx.fillStyle = darkColor;
+      ctx.beginPath();
+      ctx.roundRect(-4, -26, 36, 11, 5);
+      ctx.fill();
+      ctx.fillStyle = '#fed7aa';
+      ctx.beginPath();
+      ctx.arc(32, -20, 6, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tetesan keringat terbang saat menarik cepat
+      if (isPulling) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(-22, -55, 3.5, 0, Math.PI * 2);
+        ctx.arc(-28, -42, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+      ctx.restore();
+    }
+  </script>
+</body>
+</html>
